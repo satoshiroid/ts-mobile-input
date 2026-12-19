@@ -8,7 +8,7 @@
   'use strict';
   if (window.__TSM_LOADED) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
   window.__TSM_LOADED = true;
-  const VERSION = '0.1.0';
+  const VERSION = '0.1.1';
 
   // ---------- 汎用 ----------
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -277,7 +277,8 @@
       const b = btnByText('保存して閉じる', document, false).pop(); click(b);
       await sleep(2000);
       const body = document.body.innerText;
-      if (body.includes('勤務パターンの適用')) { log('  ⚠ 保存不可: 勤務パターン未適用（申請を確認）'); await cleanup(); return false; }
+      if (body.includes('勤務パターンの適用')) {
+        const row = findRow(_curDay); if (row) log('    申請列: ' + txt(row.querySelector('td')) + ' / 行: ' + txt(row).slice(0, 60)); log('  ⚠ 保存不可: 勤務パターン未適用（申請を確認）'); await cleanup(); return false; }
       if (body.includes('作業時間が登録されていない')) { const c = btnByText('キャンセル').pop(); c && click(c); await sleep(900); continue; }
       await waitSpinner();
       if (!btnByText('保存して閉じる', document, false).length) return true;
@@ -285,7 +286,9 @@
     await cleanup(); return false;
   }
 
+  let _curDay = 0;
   async function doKousu(day, d, cfg, log) {
+    _curDay = day;
     const { all, midday, postwork } = splitSocials(d);
     const middayMin = midday.reduce((s, x) => s + durMin(x), 0);
     if (hasRealKousu(findRow(day))) {
@@ -423,7 +426,11 @@
   document.body.appendChild(root);
   const q = s => root.querySelector(s);
   const logEl = q('#tsm-log');
-  const log = m => { logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m); };
+  const LOG_KEY = 'tsm.lastlog';
+  const log = m => {
+    logEl.textContent += m + '\n'; logEl.scrollTop = logEl.scrollHeight; console.log('[TSM] ' + m);
+    try { localStorage.setItem(LOG_KEY, logEl.textContent.slice(-8000)); } catch (e) {}
+  };
   const opts = (arr, v) => arr.map(o => `<option${o === v ? ' selected' : ''}>${o}</option>`).join('');
 
   function tab(n) { q('#tsm-v1').style.display = n === 1 ? '' : 'none'; q('#tsm-v2').style.display = n === 2 ? '' : 'none'; q('#tsm-t1').className = n === 1 ? '' : 's'; q('#tsm-t2').className = n === 2 ? '' : 's'; }
@@ -498,6 +505,7 @@
 
   q('#tsm-mon').textContent = '対象月: ' + (shownMonth() || '(勤務表の月を表示してください)') + '（勤務表で表示中の月）';
   addDay();
+  try { const last = localStorage.getItem(LOG_KEY); if (last) logEl.textContent = '（前回のログ）\n' + last; } catch (e) {}
   if (!loadCfg().jobMatch) { tab(2); fillCfg(loadCfg()); }
   window.TSM = { processDays, fetchSettings, loadCfg, saveCfg, findRow, VERSION };
 })();
