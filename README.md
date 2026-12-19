@@ -10,5 +10,5 @@ TeamSpirit EX の勤務表ページ上で動く、勤怠・工数の入力補助
 ## ブックマーク（読み込み用）
 
 ```
-javascript:(()=>{var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/gh/satoshiroid/ts-mobile-input@main/ts-mobile.js?t='+Date.now();document.body.appendChild(s)})()
+javascript:(()=>{var s=document.createElement('script');s.src='https://satoshiroid.github.io/ts-mobile-input/ts-mobile.js?t='+Date.now();document.body.appendChild(s)})()
 ```
