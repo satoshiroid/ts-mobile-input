@@ -8,7 +8,7 @@
   'use strict';
   if (window.__TSM_LOADED) { window.__TSM_SHOW && window.__TSM_SHOW(); return; }
   window.__TSM_LOADED = true;
-  const VERSION = '0.1.1';
+  const VERSION = '0.1.2';
 
   // ---------- 汎用 ----------
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -94,6 +94,7 @@
   function findRow(day) {
     return $$(ROW).find(r => { const em = r.querySelector('.timesheet-pc-main-content-timesheet-daily-row__col-date em'); return em && em.textContent.trim() === String(day); });
   }
+  const shownMonthLabel = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.options[s.selectedIndex].text : ''; };
   const shownMonth = () => { const s = $$('select').find(s => [...s.options].some(o => /年.*月/.test(o.text))); return s ? s.value.slice(0, 7) : ''; };
   const modal = title => $$('[class*="ModalDialog__Dialog"]').filter(vis).filter(d => !title || txt(d).includes(title)).pop();
 
@@ -278,12 +279,12 @@
       await sleep(2000);
       const body = document.body.innerText;
       if (body.includes('勤務パターンの適用')) {
-        const row = findRow(_curDay); if (row) log('    申請列: ' + txt(row.querySelector('td')) + ' / 行: ' + txt(row).slice(0, 60)); log('  ⚠ 保存不可: 勤務パターン未適用（申請を確認）'); await cleanup(); return false; }
+        log('  勤務パターンがまだ反映されていません'); await cleanup(); return 'pattern'; }
       if (body.includes('作業時間が登録されていない')) { const c = btnByText('キャンセル').pop(); c && click(c); await sleep(900); continue; }
       await waitSpinner();
-      if (!btnByText('保存して閉じる', document, false).length) return true;
+      if (!btnByText('保存して閉じる', document, false).length) return 'ok';
     }
-    await cleanup(); return false;
+    await cleanup(); return 'fail';
   }
 
   let _curDay = 0;
@@ -292,12 +293,11 @@
     const { all, midday, postwork } = splitSocials(d);
     const middayMin = midday.reduce((s, x) => s + durMin(x), 0);
     if (hasRealKousu(findRow(day))) {
-      if (!postwork.length) { log('  工数は入力済み（保持）'); if (midday.length) log('    ⚠ 業務中の社内業務は手動で調整してください'); return; }
+      if (!postwork.length) { log('  工数は入力済み（保持）'); if (midday.length) log('    ⚠ 業務中の社内業務は手動で調整してください'); return 'ok'; }
       log('  工数は入力済み → 業務後の社内業務のみ追記');
       await openSummary(day);
       for (const s of postwork) await setRange(s.job, s.start, s.end, log);
-      log((await saveSummary(log)) ? '  工数 保存' : '  ⚠ 工数 未保存');
-      return;
+      const r1 = await saveSummary(log); if (r1 === 'ok') log('  工数 保存'); return r1;
     }
     await openSummary(day);
     const key = await ensureJob(cfg, log);
@@ -320,7 +320,28 @@
     setValue(cb, kousu); commit(cb); await sleep(700);
     log(`    工数実績=${kousu}（反映=${cb.value}）`);
     for (const s of all) await setRange(s.job, s.start, s.end, log);
-    log((await saveSummary(log)) ? '  工数 保存' : '  ⚠ 工数 未保存（要確認）');
+    const r2 = await saveSummary(log); if (r2 === 'ok') log('  工数 保存'); return r2;
+  }
+
+  // 勤務表を再読込（ヘッダの更新ボタン。無ければ月セレクトを再選択）
+  async function refreshGrid() {
+    const th = $$('thead th')[0];
+    const btn = th && th.querySelector('button,[role="button"],svg,img');
+    if (btn) click(btn.closest('button') || btn);
+    else { const sel = $$('select').find(x => [...x.options].some(o => /年.*月/.test(o.text))); if (sel) selectValue(sel, sel.value); }
+    await sleep(1500); await waitSpinner(); await sleep(1000);
+  }
+
+  // 工数入力。申請直後は勤務パターンの反映待ちで弾かれることがあるため、再読込して最大3回やり直す
+  async function doKousuRetry(day, d, cfg, log) {
+    for (let i = 0; i < 3; i++) {
+      const r = await doKousu(day, d, cfg, log);
+      if (r === 'ok') return;
+      if (r !== 'pattern') throw new Error('工数を保存できませんでした（TeamSpiritで確認してください）');
+      log(`  → ${5 * (i + 1)}秒待って勤務表を再読込し、工数入力をやり直します（${i + 1}/3）`);
+      await sleep(5000 * (i + 1)); await refreshGrid();
+    }
+    throw new Error('勤務パターンが反映されず工数を保存できませんでした（申請状況を確認してください）');
   }
 
   async function doRowFields(day, cfg, log) {
@@ -347,7 +368,7 @@
       const step = async (name, fn) => { try { await fn(); } catch (e) { ok = false; log(`  ${name}ERR ${e.message}`); await cleanup(); } };
       if (cfg.dailyRequest !== false) await step('申請', () => doRequest(day, log));
       await step('出退勤', () => doAttendance(day, d, log));
-      await step('工数', () => doKousu(day, d, cfg, log));
+      await step('工数', () => doKousuRetry(day, d, cfg, log));
       await step('行入力', () => doRowFields(day, cfg, log));
       res.push(ok);
     }
@@ -393,13 +414,14 @@
 #tsm-p button{border:0;border-radius:.5em;padding:.6em 1em;background:#0b66c3;color:#fff}
 #tsm-p button.s{background:#eef1f4;color:#1f2328;border:1px solid #d0d7de}
 #tsm-p .w{width:4.6em;text-align:center}#tsm-p .d{width:3.2em;text-align:center}
-#tsm-log{background:#0d1117;color:#c9d1d9;font-family:ui-monospace,monospace;font-size:.75em!important;white-space:pre-wrap;border-radius:.5em;padding:.6em;max-height:16em;overflow:auto;margin-top:.6em}
+#tsm-log:empty{display:none}#tsm-log{background:#0d1117;color:#c9d1d9;font-family:ui-monospace,monospace;font-size:.75em!important;white-space:pre-wrap;border-radius:.5em;padding:.6em;max-height:16em;overflow:auto;margin-top:.6em}
 #tsm-p .hint{font-size:.8em;color:#57606a}
 #tsm-p .tabs button{flex:1}
 </style>
 <div id="tsm-p">
   <div class="r" style="justify-content:space-between"><h3>TS自動入力 <span class="hint">v${VERSION}</span></h3><button class="s" id="tsm-x">閉じる</button></div>
   <div class="r tabs"><button id="tsm-t1">入力</button><button class="s" id="tsm-t2">設定</button></div>
+  <div id="tsm-log"></div>
   <div id="tsm-v1">
     <div class="hint" id="tsm-mon"></div>
     <h4>出勤・退勤（客先の時刻。みなし5分はTeamSpiritが自動付与）</h4>
@@ -409,7 +431,6 @@
     <div id="tsm-sh"></div>
     <div class="r"><button class="s" id="tsm-addsh">＋社内業務</button></div>
     <div class="r" style="margin-top:.8em"><button id="tsm-go" style="flex:1">入力開始</button></div>
-    <div id="tsm-log"></div>
   </div>
   <div id="tsm-v2" style="display:none">
     <div class="r"><button class="s" id="tsm-fetch" style="flex:1">TeamSpiritの入力済みの日から取得</button></div>
@@ -435,8 +456,26 @@
 
   function tab(n) { q('#tsm-v1').style.display = n === 1 ? '' : 'none'; q('#tsm-v2').style.display = n === 2 ? '' : 'none'; q('#tsm-t1').className = n === 1 ? '' : 's'; q('#tsm-t2').className = n === 2 ? '' : 's'; }
   q('#tsm-t1').onclick = () => tab(1); q('#tsm-t2').onclick = () => { fillCfg(loadCfg()); tab(2); };
-  q('#tsm-x').onclick = () => { root.style.display = 'none'; };
-  window.__TSM_SHOW = () => { root.style.display = ''; };
+  // 入力欄タップ時にiPhoneが画面を拡大しないよう、パネル表示中は現在の倍率で固定する
+  let vpMeta = null, vpOrig = null;
+  function lockZoom(on) {
+    try {
+      if (on) {
+        vpMeta = document.querySelector('meta[name="viewport"]');
+        vpOrig = vpMeta ? vpMeta.getAttribute('content') : null;
+        if (!vpMeta) { vpMeta = document.createElement('meta'); vpMeta.name = 'viewport'; document.head.appendChild(vpMeta); }
+        const W = document.documentElement.clientWidth, sc = (screen.width || W) / W;
+        vpMeta.setAttribute('content', `width=${W}, initial-scale=${sc}, maximum-scale=${sc}, user-scalable=no`);
+      } else if (vpMeta) {
+        if (vpOrig === null) vpMeta.remove(); else vpMeta.setAttribute('content', vpOrig);
+      }
+    } catch (e) {}
+  }
+  const updMonth = () => { q('#tsm-mon').textContent = '対象月: ' + (shownMonthLabel() || '(勤務表の月を表示してください)') + '（勤務表で表示中の月）'; };
+  const showPanel = () => { root.style.display = ''; updMonth(); lockZoom(true); };
+  const hidePanel = () => { root.style.display = 'none'; lockZoom(false); };
+  q('#tsm-x').onclick = hidePanel;
+  window.__TSM_SHOW = showPanel;
 
   function addDay(day = '', s = '', e = '') {
     const r = document.createElement('div'); r.className = 'r';
@@ -496,14 +535,15 @@
       if (!dn) continue; if (!d) { alert(dn + '日の出退勤がありません'); return; }
       d.shanai.push({ job: r.querySelector('select').value, start: normTime(i[1].value), end: normTime(i[2].value) });
     }
-    if (!confirm(`${ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。よろしいですか？`)) return;
+    updMonth();
+    if (!confirm(`${shownMonthLabel() || ym} の ${days.map(d => +d.date.slice(8)).join(',')}日 を入力します。よろしいですか？`)) return;
     q('#tsm-go').disabled = true; logEl.textContent = '';
     root.style.display = 'none'; // 操作中は勤務表を表示
     try { await processDays(days, cfg, log); } catch (e) { log('ERROR ' + e.message); }
-    root.style.display = ''; q('#tsm-go').disabled = false;
+    root.style.display = ''; q('#tsm-go').disabled = false; updMonth(); q('#tsm-p').scrollTop = 0;
   };
 
-  q('#tsm-mon').textContent = '対象月: ' + (shownMonth() || '(勤務表の月を表示してください)') + '（勤務表で表示中の月）';
+  updMonth(); lockZoom(true);
   addDay();
   try { const last = localStorage.getItem(LOG_KEY); if (last) logEl.textContent = '（前回のログ）\n' + last; } catch (e) {}
   if (!loadCfg().jobMatch) { tab(2); fillCfg(loadCfg()); }
